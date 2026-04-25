@@ -1,196 +1,357 @@
-import React, { useState } from 'react';
-import { BrainCircuit, Activity, Cpu, Lightbulb } from 'lucide-react';
-import { BarChart, Bar, XAxis, Tooltip as RechartsTooltip, ResponsiveContainer, Cell } from 'recharts';
+import React, { useState, useEffect } from 'react';
+import { BrainCircuit, Activity, Cpu, Lightbulb, MapPin, CalendarDays, Clock } from 'lucide-react';
+import { AreaChart, Area, XAxis, YAxis, Tooltip as RechartsTooltip, ResponsiveContainer, CartesianGrid, ReferenceLine } from 'recharts';
 
+// ─── Helpers ────────────────────────────────────────────────────────────────
+const SEASON_INFO  = { 1: { label: 'Spring 🌸', color: '#a8e6cf' }, 2: { label: 'Summer ☀️', color: '#ffd93d' }, 3: { label: 'Fall 🍂', color: '#f4a261' }, 4: { label: 'Winter ❄️', color: '#a0c4ff' } };
+const WEATHER_INFO = { 1: { label: 'Clear ☀️', color: '#ffd93d' }, 2: { label: 'Misty 🌫️', color: '#adb5bd' }, 3: { label: 'Light Rain 🌧️', color: '#74c0fc' }, 4: { label: 'Severe ⛈️', color: '#e03131' } };
+const MONTH_NAMES  = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+
+const pad   = (n) => String(n).padStart(2, '0');
+const fmtHr = (h) => `${pad(h)}:00`;
+
+// ─── Component ───────────────────────────────────────────────────────────────
 const MLPredictor = () => {
-  const [form, setForm] = useState({
-    hr: 12,
-    season: 2,
-    weathersit: 1,
-    temp_c: 20.0,
-    workingday: 1,
-    holiday: 0
-  });
+  const now = new Date();
+
+  // Separate date + hour controls for clarity
+  const [selYear,  setSelYear]  = useState(now.getFullYear());
+  const [selMonth, setSelMonth] = useState(now.getMonth() + 1); // 1-indexed
+  const [selDay,   setSelDay]   = useState(now.getDate());
+  const [selHour,  setSelHour]  = useState(now.getHours());
 
   const [demandResult, setDemandResult] = useState(null);
-  const [userResult, setUserResult] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const [userResult,   setUserResult]   = useState(null);
+  const [hourlyCurve,  setHourlyCurve]  = useState([]);
+  const [loading,      setLoading]      = useState(false);
+  const [fetchingCtx,  setFetchingCtx]  = useState(false);
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
+  const [derived, setDerived] = useState({
+    hr: now.getHours(), season: 1, workingday: 1, holiday: 0,
+    temp_c: 20.0, weathersit: 1, location: 'Washington D.C.',
+    source: 'D.C. Historical Climatology (Estimated)', is_live: false
+  });
+
+  // Build ISO string from parts
+  const isoDate = `${selYear}-${pad(selMonth)}-${pad(selDay)}T${pad(selHour)}:00`;
+
+  // Days in selected month
+  const daysInMonth = new Date(selYear, selMonth, 0).getDate();
+
+  // If day overflows new month, clamp it
+  useEffect(() => {
+    if (selDay > daysInMonth) setSelDay(daysInMonth);
+  }, [selMonth, selYear]);
+
+  // Fetch context whenever date/hour changes
+  useEffect(() => {
+    const fetchContext = async () => {
+      setFetchingCtx(true);
+      try {
+        const res  = await fetch(`http://localhost:8000/api/weather/context?date_str=${isoDate}`);
+        const data = await res.json();
+        setDerived(data);
+      } catch (err) {
+        console.error('Context Fetch Error:', err);
+      }
+      setFetchingCtx(false);
+    };
+    fetchContext();
+  }, [isoDate]);
+
+  // Quick-jump helpers
+  const jumpTo = (type) => {
+    const t = new Date();
+    if (type === 'tomorrow') t.setDate(t.getDate() + 1);
+    if (type === 'weekend')  { const d = t.getDay(); t.setDate(t.getDate() + (d === 0 ? 6 : 6 - d)); }
+    setSelYear(t.getFullYear()); setSelMonth(t.getMonth() + 1); setSelDay(t.getDate());
+    if (type === 'today') setSelHour(t.getHours());
+  };
+
+  // Run prediction
+  const handleSubmit = async () => {
     setLoading(true);
     try {
-      const [demandRes, userRes] = await Promise.all([
+      const [dR, uR, bR] = await Promise.all([
         fetch('http://localhost:8000/predict/demand', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ hr: form.hr, season: form.season, weathersit: form.weathersit, temp_c: form.temp_c, workingday: form.workingday })
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ hr: derived.hr, season: derived.season, weathersit: derived.weathersit, temp_c: derived.temp_c, workingday: derived.workingday })
         }),
         fetch('http://localhost:8000/predict/usertype', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ hr: form.hr, season: form.season, weathersit: form.weathersit, holiday: form.holiday })
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ hr: derived.hr, season: derived.season, weathersit: derived.weathersit, holiday: derived.holiday })
+        }),
+        fetch('http://localhost:8000/predict/batch/hours', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ season: derived.season, weathersit: derived.weathersit, temp_c: derived.temp_c, workingday: derived.workingday })
         })
       ]);
-      
-      const demandData = await demandRes.json();
-      const userData = await userRes.json();
-      
-      setDemandResult(demandData.predicted_demand);
-      setUserResult(userData.dominant_user_type);
-    } catch (err) {
-      console.error("FastAPI Target Error:", err);
-      alert("Failed backend resolution. Ensure Uvicorn server is running locally on port 8000.");
+      const dD = await dR.json(); const uD = await uR.json(); const bD = await bR.json();
+      setDemandResult(dD.predicted_demand);
+      setUserResult(uD.dominant_user_type);
+      setHourlyCurve(bD.hourly_curve);
+    } catch {
+      alert('Backend unreachable. Make sure uvicorn is running on port 8000.');
     }
     setLoading(false);
   };
 
+  const seasonInfo  = SEASON_INFO[derived.season]  || SEASON_INFO[1];
+  const weatherInfo = WEATHER_INFO[derived.weathersit] || WEATHER_INFO[1];
+
+  // ─── Render ───────────────────────────────────────────────────────────────
   return (
-    <div className="neo-card card-wide animate-fade-in" style={{display: 'flex', flexDirection: 'column', gap: '30px'}}>
-      
-      <div style={{display: 'flex', alignItems: 'flex-start', gap: '20px'}}>
-        <div className="neo-icon-well">
-          <BrainCircuit color="var(--accent-primary)" size={32} />
+    <div className="neo-card card-wide animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: '30px' }}>
+
+      {/* ── Header ── */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '15px' }}>
+        <div style={{ display: 'flex', gap: '20px' }}>
+          <div className="neo-icon-well"><BrainCircuit color="var(--accent-primary)" size={32} /></div>
+          <div>
+            <h2 className="font-display" style={{ fontSize: '1.8rem', marginBottom: '6px' }}>AI Usage Predictor</h2>
+            <p style={{ fontSize: '1rem', color: 'var(--text-muted)', maxWidth: '680px' }}>
+              Pick a date &amp; hour — the system estimates Washington D.C. climate conditions for that day and runs the ML model instantly.
+            </p>
+          </div>
         </div>
-        <div>
-          <h2 className="font-display" style={{fontSize: '1.8rem', marginBottom: '8px'}}>AI Usage Predictor</h2>
-          <p style={{fontSize: '1.1rem', maxWidth: '1100px'}}>
-             Ever wonder how busy the bikes will be depending on the weather or the time of day? 
-             <br/><br/>
-             Use the tools below to set up your perfect test scenario. Pick the hour, the temperature, and the season! Once you hit the button, our smart <strong>Artificial Intelligence</strong> model will automatically look at your choices and predict exactly how many bikes will be rented out, and who will be riding them!
-          </p>
+
+        <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+          <div className="neo-inset-well" style={{ padding: '10px 18px', borderRadius: '12px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <MapPin size={14} color="var(--accent-secondary)" />
+            <span style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--text-muted)' }}>Washington D.C., USA</span>
+          </div>
+          {/* Live vs Estimated badge */}
+          <div style={{
+            padding: '8px 14px', borderRadius: '20px', display: 'flex', alignItems: 'center', gap: '7px',
+            background: derived.is_live ? 'rgba(47,158,68,0.12)' : 'rgba(255,146,43,0.12)',
+            border: `1px solid ${derived.is_live ? 'rgba(47,158,68,0.4)' : 'rgba(255,146,43,0.4)'}`,
+          }}>
+            <div style={{
+              width: '8px', height: '8px', borderRadius: '50%',
+              background: derived.is_live ? '#2f9e44' : '#f08c00',
+              boxShadow: derived.is_live ? '0 0 6px #2f9e44' : '0 0 6px #f08c00',
+            }} />
+            <span style={{ fontSize: '0.8rem', fontWeight: 800, color: derived.is_live ? '#2f9e44' : '#f08c00' }}>
+              {fetchingCtx ? 'Fetching…' : derived.is_live ? 'Live Weather' : 'Estimated'}
+            </span>
+          </div>
         </div>
       </div>
-      
-      <div style={{display: 'flex', gap: '40px', flexWrap: 'wrap', marginTop: '20px'}}>
-        <form onSubmit={handleSubmit} style={{flex: 1.2, display: 'grid', gridTemplateColumns: 'minmax(200px, 1fr) minmax(200px, 1fr)', gap: '24px'}}>
-          
-          <div style={{display: 'flex', flexDirection: 'column', gap: '10px'}}>
-            <label style={{color: 'var(--text-muted)', fontSize: '0.95rem', fontWeight: 600, paddingLeft: '5px'}}>Target Hour (0-23)</label>
-            <input type="number" min="0" max="23" className="neo-input" value={form.hr} onChange={e => setForm({...form, hr: parseInt(e.target.value)})} />
-          </div>
-          
-          <div style={{display: 'flex', flexDirection: 'column', gap: '10px'}}>
-            <label style={{color: 'var(--text-muted)', fontSize: '0.95rem', fontWeight: 600, paddingLeft: '5px'}}>Core Temperature (°C)</label>
-            <input type="number" step="0.1" className="neo-input" value={form.temp_c} onChange={e => setForm({...form, temp_c: parseFloat(e.target.value)})} />
-          </div>
-          
-          <div style={{display: 'flex', flexDirection: 'column', gap: '10px'}}>
-            <label style={{color: 'var(--text-muted)', fontSize: '0.95rem', fontWeight: 600, paddingLeft: '5px'}}>Environmental Season</label>
-            <select className="neo-input" value={form.season} onChange={e => setForm({...form, season: parseInt(e.target.value)})}>
-              <option value="1">Spring</option><option value="2">Summer</option><option value="3">Fall</option><option value="4">Winter</option>
-            </select>
-          </div>
-          
-          <div style={{display: 'flex', flexDirection: 'column', gap: '10px'}}>
-            <label style={{color: 'var(--text-muted)', fontSize: '0.95rem', fontWeight: 600, paddingLeft: '5px'}}>Atmospheric Code</label>
-            <select className="neo-input" value={form.weathersit} onChange={e => setForm({...form, weathersit: parseInt(e.target.value)})}>
-              <option value="1">Code 1 (Clear / Calm)</option>
-              <option value="2">Code 2 (Misty / Dark)</option>
-              <option value="3">Code 3 (Light Rain)</option>
-              <option value="4">Code 4 (Severe Anomaly)</option>
-            </select>
-          </div>
-          
-          <div style={{display: 'flex', flexDirection: 'column', gap: '10px'}}>
-            <label style={{color: 'var(--text-muted)', fontSize: '0.95rem', fontWeight: 600, paddingLeft: '5px'}}>Commuting Constraint</label>
-            <select className="neo-input" value={form.workingday} onChange={e => setForm({...form, workingday: parseInt(e.target.value)})}>
-              <option value="1">Active Workday Route</option><option value="0">Weekend Relaxation</option>
-            </select>
-          </div>
-          
-          <div style={{display: 'flex', flexDirection: 'column', gap: '10px'}}>
-            <label style={{color: 'var(--text-muted)', fontSize: '0.95rem', fontWeight: 600, paddingLeft: '5px'}}>Holiday Exemption</label>
-            <select className="neo-input" value={form.holiday} onChange={e => setForm({...form, holiday: parseInt(e.target.value)})}>
-              <option value="0">Standard Volume</option><option value="1">Official Holiday</option>
-            </select>
+
+      {/* ── Main Two-Column Layout ── */}
+      <div style={{ display: 'flex', gap: '40px', flexWrap: 'wrap' }}>
+
+        {/* LEFT: Controls */}
+        <div style={{ flex: 1.3, display: 'flex', flexDirection: 'column', gap: '22px', minWidth: '300px' }}>
+
+          {/* Quick Jump */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <CalendarDays size={16} color="var(--text-muted)" />
+            <span style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '1px' }}>Quick Jump:</span>
+            {['today','tomorrow','weekend'].map(t => (
+              <button key={t} onClick={() => jumpTo(t)} className="neo-btn" style={{ padding: '7px 14px', fontSize: '0.82rem', textTransform: 'capitalize' }}>{t}</button>
+            ))}
           </div>
 
-          <div style={{gridColumn: '1 / -1', marginTop: '20px'}}>
-            <button type="submit" disabled={loading} className="neo-btn-primary" style={{width: '100%', fontSize: '1.2rem', padding: '20px'}}>
-              {loading ? "Establishing Py Socket & Executing .predict()..." : "Initialize ML Model Inferences"}
-            </button>
-          </div>
-        </form>
+          {/* Date Picker Row */}
+          <div className="neo-card" style={{ padding: '22px', display: 'flex', flexDirection: 'column', gap: '18px' }}>
+            <span style={{ fontSize: '0.78rem', fontWeight: 800, color: 'var(--accent-primary)', textTransform: 'uppercase', letterSpacing: '1.5px' }}>
+              📅 Select Date
+            </span>
 
-        {/* Prediction Results Board */}
-        <div style={{flex: 1, display: 'flex', flexDirection: 'column', gap: '24px'}}>
-             <div className="neo-inset-well" style={{flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', minHeight: '220px'}}>
-                 <span style={{color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '2px', fontSize: '0.85rem', fontWeight: 700}}>Random Forest Scaling Demand Outlier</span>
-                 <strong className="font-display" style={{fontSize: '4.5rem', color: 'var(--accent-primary)', marginTop: '5px'}}>
-                    {demandResult !== null ? demandResult.toLocaleString() : "---"}
-                 </strong>
-                 <span style={{color: 'var(--text-muted)', fontSize: '0.9rem', marginTop: '5px', display: 'flex', alignItems: 'center', gap: '8px'}}>
-                    <Cpu size={16}/> Hardware Inference Output
-                 </span>
-             </div>
-             
-             <div className="neo-inset-well" style={{flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', minHeight: '220px'}}>
-                 <span style={{color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '2px', fontSize: '0.85rem', fontWeight: 700}}>Logistic Regression Target Cohort</span>
-                 <strong className="font-display" style={{fontSize: '3.5rem', color: 'var(--text-primary)', marginTop: '5px'}}>
-                    {userResult !== null ? userResult : "---"}
-                 </strong>
-                 <span style={{color: 'var(--text-muted)', fontSize: '0.9rem', marginTop: '10px', display: 'flex', alignItems: 'center', gap: '8px'}}>
-                    <Activity size={16}/> Binary Demographic Classification
-                 </span>
-             </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '2fr 2fr 2fr', gap: '12px' }}>
+              {/* Month */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <label style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Month</label>
+                <select
+                  className="neo-input"
+                  style={{ fontSize: '0.95rem', padding: '12px 10px', cursor: 'pointer' }}
+                  value={selMonth}
+                  onChange={e => setSelMonth(Number(e.target.value))}
+                >
+                  {MONTH_NAMES.map((m, i) => <option key={i+1} value={i+1}>{m}</option>)}
+                </select>
+              </div>
+
+              {/* Day */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <label style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Day</label>
+                <select
+                  className="neo-input"
+                  style={{ fontSize: '0.95rem', padding: '12px 10px', cursor: 'pointer' }}
+                  value={selDay}
+                  onChange={e => setSelDay(Number(e.target.value))}
+                >
+                  {Array.from({ length: daysInMonth }, (_, i) => i + 1).map(d => (
+                    <option key={d} value={d}>{d}</option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Year */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <label style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Year</label>
+                <select
+                  className="neo-input"
+                  style={{ fontSize: '0.95rem', padding: '12px 10px', cursor: 'pointer' }}
+                  value={selYear}
+                  onChange={e => setSelYear(Number(e.target.value))}
+                >
+                  {[2024, 2025, 2026, 2027].map(y => <option key={y} value={y}>{y}</option>)}
+                </select>
+              </div>
+            </div>
+
+            {/* Hour Slider */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <label style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', display: 'flex', gap: '6px', alignItems: 'center' }}>
+                  <Clock size={13} /> Hour of Day
+                </label>
+                <span style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--accent-primary)', fontFamily: 'monospace' }}>
+                  {fmtHr(selHour)}
+                </span>
+              </div>
+              <input
+                type="range" min={0} max={23} step={1}
+                value={selHour}
+                onChange={e => setSelHour(Number(e.target.value))}
+                style={{ width: '100%', accentColor: 'var(--accent-primary)', cursor: 'pointer', height: '6px' }}
+              />
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: 600 }}>
+                <span>12 AM</span><span>6 AM</span><span>12 PM</span><span>6 PM</span><span>11 PM</span>
+              </div>
+            </div>
+
+            {/* Selected summary pill */}
+            <div className="neo-inset-well" style={{ padding: '12px 16px', borderRadius: '10px', textAlign: 'center' }}>
+              <span style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text-primary)', letterSpacing: '0.5px' }}>
+                📆 {MONTH_NAMES[selMonth - 1]} {selDay}, {selYear} &nbsp;·&nbsp; 🕐 {fmtHr(selHour)}
+              </span>
+            </div>
+          </div>
+
+          {/* Context Cards */}
+          <div className="neo-card" style={{ padding: '20px', position: 'relative', border: fetchingCtx ? '2px solid var(--accent-primary)' : '2px solid transparent', transition: 'border 0.3s' }}>
+            <span style={{ position: 'absolute', top: '-12px', left: '20px', background: 'var(--bg-neumorphic)', padding: '0 10px', fontSize: '0.78rem', fontWeight: 800, color: fetchingCtx ? 'var(--accent-primary)' : 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '1px' }}>
+              {fetchingCtx ? '⏳ Fetching Live Weather…' : derived.is_live ? '🌐 Live D.C. Weather' : '📊 D.C. Climate Estimate'}
+            </span>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '14px' }}>
+
+              <ContextCard label="Season" value={seasonInfo.label} accent={seasonInfo.color} />
+              <ContextCard label="Day Type" value={derived.workingday ? '💼 Workday' : '🏖️ Weekend / Holiday'} accent="var(--accent-primary)" />
+              <ContextCard label="Weather" value={weatherInfo.label} accent={weatherInfo.color} />
+              <ContextCard label="Temperature" value={`${derived.temp_c}°C`} accent="#f08c00" note="D.C. monthly avg" />
+
+            </div>
+            <div style={{ marginTop: '14px', borderTop: '1px solid rgba(0,0,0,0.06)', paddingTop: '10px', fontSize: '0.72rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>
+              {derived.is_live
+                ? <>🌐 &nbsp;<strong>Source:</strong> {derived.source}. The dataset is from Washington D.C., so weather is always pulled for that city.</>
+                : <>📊 &nbsp;<strong>Source:</strong> {derived.source}. Live weather unavailable for this date — using D.C. monthly averages.</>}
+            </div>
+          </div>
+
+          {/* Predict Button */}
+          <button onClick={handleSubmit} disabled={loading || fetchingCtx} className="neo-btn-primary"
+            style={{ width: '100%', fontSize: '1.15rem', padding: '20px', display: 'flex', justifyContent: 'center', gap: '12px' }}>
+            {loading ? <Activity className="animate-spin" /> : <Lightbulb />}
+            {loading ? 'Running ML Model...' : 'Run AI Prediction'}
+          </button>
         </div>
-        
+
+        {/* RIGHT: Results */}
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '22px', minWidth: '220px' }}>
+          <ResultWell
+            label="Predicted Riders This Hour"
+            value={demandResult !== null ? demandResult.toLocaleString() : '—'}
+            sub={<><Cpu size={15}/> Random Forest Model</>}
+            big
+          />
+          <ResultWell
+            label="Dominant Rider Type"
+            value={userResult ?? '—'}
+            sub={<><Activity size={15}/> Logistic Classifier</>}
+          />
+        </div>
       </div>
 
-      {demandResult !== null && userResult !== null && (
-        <div className="neo-card animate-fade-in" style={{marginTop: '20px', display: 'flex', flexDirection: 'column', gap: '20px', animationDelay: '0.2s'}}>
-           <div style={{display: 'flex', alignItems: 'center', gap: '15px'}}>
-              <div className="neo-icon-well"><Lightbulb color="var(--accent-primary)" size={24}/></div>
-              <h3 className="font-display" style={{fontSize: '1.5rem'}}>AI Insight & Reasoning</h3>
-           </div>
-           
-           <div style={{display: 'flex', gap: '40px', flexWrap: 'wrap'}}>
-              <div style={{flex: 1.2, display: 'flex', flexDirection: 'column', gap: '20px'}}>
-                 <div className="neo-inset-well" style={{padding: '24px'}}>
-                    <h4 className="font-display" style={{marginBottom: '12px', color: 'var(--text-primary)', fontSize: '1.2rem', letterSpacing: '0.5px'}}>Why this matters for your shop</h4>
-                    <p style={{color: 'var(--text-muted)', lineHeight: '1.7', fontSize: '1.05rem'}}>
-                       By anticipating exactly <strong>{demandResult}</strong> rentals, you can perfectly optimize staff shifts and bike maintenance schedules today. 
-                       Since the algorithm predicts <strong>{userResult}</strong> riders will dominate the hour, you can tailor your approach: 
-                       {userResult === 'Casual' ? ' focus on upselling helmets, water bottles, and scenic tour maps for ad-hoc riders.' : ' prioritize rapid checkouts, balancing stations near transit hubs, and focusing on commuter reliability.'}
-                    </p>
-                 </div>
-                 <div className="neo-inset-well" style={{padding: '24px'}}>
-                    <h4 className="font-display" style={{marginBottom: '12px', color: 'var(--text-primary)', fontSize: '1.2rem', letterSpacing: '0.5px'}}>How we analyzed the data</h4>
-                    <p style={{color: 'var(--text-muted)', lineHeight: '1.7', fontSize: '1.05rem'}}>
-                       Our <strong>Random Forest Regressor</strong> processes historical interactions between the temperature ({form.temp_c}°C), the exact hour ({form.hr}:00), and specific weather codes to scale the expected fleet utilization. Concurrently, a <strong>Logistic Regression</strong> model classifies the expected demographic by projecting these same variables against known commuter vs. tourist behavioral boundaries.
-                    </p>
-                 </div>
-              </div>
+      {/* ── 24-Hour Curve ── */}
+      {hourlyCurve.length > 0 && (
+        <div className="neo-card animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: '24px', animationDelay: '0.15s' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '15px' }}>
+            <div className="neo-icon-well"><Activity color="var(--accent-primary)" size={24}/></div>
+            <div>
+              <h3 className="font-display" style={{ fontSize: '1.4rem', marginBottom: '2px' }}>24-Hour Demand Curve</h3>
+              <p style={{ fontSize: '0.9rem', color: 'var(--text-muted)' }}>
+                Full-day prediction for {MONTH_NAMES[selMonth-1]} {selDay}, {selYear} · {seasonInfo.label} · {weatherInfo.label}
+              </p>
+            </div>
+          </div>
 
-              <div style={{flex: 1, minWidth: '350px', display: 'flex', flexDirection: 'column'}}>
-                 <div className="neo-inset-well" style={{flex: 1, padding: '24px', display: 'flex', flexDirection: 'column'}}>
-                    <h4 className="font-display" style={{textAlign: 'center', marginBottom: '20px', color: 'var(--text-primary)', fontSize: '1.1rem'}}>Relative Demand Intensity</h4>
-                    <div style={{flex: 1, minHeight: '220px'}}>
-                       <ResponsiveContainer width="100%" height="100%">
-                          <BarChart data={[
-                             { name: 'Quiet Hour', value: Math.max(20, Math.round(demandResult * 0.2)) },
-                             { name: 'Predicted Demand', value: demandResult },
-                             { name: 'Peak Hour Target', value: Math.max(demandResult * 1.5, 600) }
-                          ]} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                             <XAxis dataKey="name" stroke="var(--text-muted)" fontSize={12} tickLine={false} axisLine={false} />
-                             <RechartsTooltip cursor={{fill: 'rgba(0,0,0,0.02)'}} contentStyle={{backgroundColor: 'var(--bg-card)', borderRadius: '12px', border: '1px solid var(--bg-neumorphic)', boxShadow: 'var(--shadow-extruded)'}} />
-                             <Bar dataKey="value" radius={[6, 6, 0, 0]} maxBarSize={60}>
-                               {
-                                 [0, 1, 2].map((index) => (
-                                   <Cell key={`cell-${index}`} fill={index === 1 ? 'var(--accent-primary)' : 'var(--text-muted)'} fillOpacity={index === 1 ? 1 : 0.3} />
-                                 ))
-                               }
-                             </Bar>
-                          </BarChart>
-                       </ResponsiveContainer>
-                    </div>
-                 </div>
-              </div>
-           </div>
+          <div style={{ width: '100%', height: '380px' }} className="neo-inset-well">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={hourlyCurve} margin={{ top: 20, right: 30, left: 0, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="demandGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%"  stopColor="var(--accent-primary)" stopOpacity={0.35}/>
+                    <stop offset="95%" stopColor="var(--accent-primary)" stopOpacity={0}/>
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(0,0,0,0.05)" />
+                <XAxis dataKey="hour" axisLine={false} tickLine={false}
+                  tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
+                  tickFormatter={v => fmtHr(v)} interval={2}
+                />
+                <YAxis axisLine={false} tickLine={false} tick={{ fill: 'var(--text-muted)', fontSize: 11 }} />
+                <ReferenceLine x={selHour} stroke="var(--accent-secondary)" strokeDasharray="4 4" strokeWidth={2}
+                  label={{ value: 'Selected', position: 'top', fill: 'var(--accent-secondary)', fontSize: 11, fontWeight: 700 }}
+                />
+                <RechartsTooltip
+                  contentStyle={{ backgroundColor: 'var(--bg-neumorphic)', borderRadius: '14px', border: 'none', boxShadow: 'var(--shadow-extruded)' }}
+                  itemStyle={{ color: 'var(--accent-primary)', fontWeight: 'bold' }}
+                  labelStyle={{ color: 'var(--text-primary)', marginBottom: '4px', fontWeight: 700 }}
+                  formatter={v => [v.toLocaleString(), 'Predicted Riders']}
+                  labelFormatter={l => `🕐 ${fmtHr(l)}`}
+                />
+                <Area type="monotone" dataKey="demand" stroke="var(--accent-primary)" strokeWidth={3}
+                  fillOpacity={1} fill="url(#demandGrad)" dot={false} activeDot={{ r: 6 }}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+
+          <div className="neo-inset-well" style={{ padding: '20px' }}>
+            <h4 className="font-display" style={{ marginBottom: '10px', fontSize: '1.1rem' }}>🤖 AI Insight</h4>
+            <p style={{ color: 'var(--text-muted)', lineHeight: '1.75', fontSize: '1rem' }}>
+              The <strong>Random Forest Regressor</strong> predicts demand across all 24 hours for the selected conditions.
+              The dashed vertical line marks your chosen hour. Peak demand typically aligns with
+              <strong> morning (7–9 AM)</strong> and <strong>evening (5–7 PM)</strong> commute windows on workdays.
+              Use this curve to plan bike availability and staff rotations.
+            </p>
+          </div>
         </div>
       )}
     </div>
   );
 };
+
+// ─── Sub-components ───────────────────────────────────────────────────────────
+const ContextCard = ({ label, value, accent, note }) => (
+  <div className="neo-inset-well" style={{ padding: '14px 16px', borderRadius: '12px', borderLeft: `3px solid ${accent}` }}>
+    <span style={{ fontSize: '0.7rem', fontWeight: 800, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '1px' }}>{label}</span>
+    <div style={{ fontSize: '1.05rem', fontWeight: 700, marginTop: '4px', color: 'var(--text-primary)' }}>{value}</div>
+    {note && <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', marginTop: '2px', fontStyle: 'italic' }}>{note}</div>}
+  </div>
+);
+
+const ResultWell = ({ label, value, sub, big }) => (
+  <div className="neo-inset-well" style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', padding: '30px 20px', minHeight: '180px', gap: '8px' }}>
+    <span style={{ color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '2px', fontSize: '0.8rem', fontWeight: 700, textAlign: 'center' }}>{label}</span>
+    <strong className="font-display" style={{ fontSize: big ? '4rem' : '2.8rem', color: 'var(--accent-primary)', lineHeight: 1.1, textAlign: 'center' }}>
+      {value}
+    </strong>
+    <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '6px' }}>{sub}</span>
+  </div>
+);
+
 export default MLPredictor;
